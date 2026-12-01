@@ -7,7 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -162,6 +165,96 @@ func TestWebhookListenersDelete(t *testing.T) {
 	}
 }
 
+// Listen sessions have no list endpoint, so each cassette opens a session and
+// closes it again (an entity holds at most 10 open, each for 12 hours). Both
+// start with the same POST: one cassette per test.
+func TestWebhookListenersCreateReplay(t *testing.T) {
+	server := startReplayServer(t, "webhook_listeners/create")
+	client := replayClient(t, server)
+	ctx := context.Background()
+
+	resp, err := client.WebhookListeners.Create(ctx, manza.WebhookListenerParams{Events: []string{"payment_link.paid"}})
+	if err != nil {
+		t.Fatalf("webhook listeners create: %v", err)
+	}
+	if resp.Status != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", resp.Status)
+	}
+	var listener manza.WebhookListener
+	if err := resp.Decode(&listener); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	// Recording sees the real secret and token; the cassette holds placeholders.
+	if listener.ID == "" || fmt.Sprint(listener.Events) != "[payment_link.paid]" || listener.Authorizer ||
+		listener.ExpiresAt == "" || listener.SigningSecret == "" {
+		t.Errorf("listener = %+v", listener)
+	}
+	if !regexp.MustCompile(`/api/webhook_listeners/stream/.+$`).MatchString(listener.StreamURL) {
+		t.Errorf("stream_url = %q", listener.StreamURL)
+	}
+
+	closed, err := client.WebhookListeners.Delete(ctx, listener.ID)
+	if err != nil {
+		t.Fatalf("webhook listeners delete: %v", err)
+	}
+	if closed.Status != http.StatusNoContent {
+		t.Errorf("delete status = %d, want 204", closed.Status)
+	}
+}
+
+func TestWebhookListenersCloseReplay(t *testing.T) {
+	server := startReplayServer(t, "webhook_listeners/close")
+	client := replayClient(t, server)
+	ctx := context.Background()
+
+	resp, err := client.WebhookListeners.Create(ctx, manza.WebhookListenerParams{})
+	if err != nil {
+		t.Fatalf("webhook listeners create: %v", err)
+	}
+	id, _ := resp.Body["id"].(string)
+	closed, err := client.WebhookListeners.Delete(ctx, id)
+	if err != nil {
+		t.Fatalf("webhook listeners delete: %v", err)
+	}
+	if closed.Status != http.StatusNoContent {
+		t.Errorf("delete status = %d, want 204", closed.Status)
+	}
+}
+
+// The recorded create answers stream_url on staging's legacy host
+// (staging.zazu.ma, at cassettes-v2.1.0) to a client on ma.manza.dev: Stream
+// reads its path on the client's own base URL, whatever host it names.
+func TestStreamReadsTheRecordedStreamURLOnTheClientsHost(t *testing.T) {
+	replay := startReplayServer(t, "webhook_listeners/create")
+	resp, err := replayClient(t, replay).WebhookListeners.Create(context.Background(), manza.WebhookListenerParams{Events: []string{"payment_link.paid"}})
+	if err != nil {
+		t.Fatalf("webhook listeners create: %v", err)
+	}
+	var listener manza.WebhookListener
+	if err := resp.Decode(&listener); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	recorded, err := url.Parse(listener.StreamURL)
+	if err != nil || recorded.Path == "" {
+		t.Fatalf("stream_url = %q: want a URL with a path", listener.StreamURL)
+	}
+
+	var path string
+	client, _ := listenerClient(t, func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		startSSE(w)
+		writeSSE(w, closedFrame)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if result := collect(ctx, client, listener, manza.WebhookListenerStreamOptions{}); len(result.errs) != 0 {
+		t.Fatalf("errors: %v", result.errs)
+	}
+	if path != recorded.Path {
+		t.Errorf("path = %q, want the stream_url's %q", path, recorded.Path)
+	}
+}
+
 func TestStreamYieldsWebhookFramesUntilListenerClosed(t *testing.T) {
 	var header http.Header
 	var target string
@@ -216,6 +309,42 @@ func TestStreamYieldsWebhookFramesUntilListenerClosed(t *testing.T) {
 	}
 	if _, ok := header["Last-Event-Id"]; ok {
 		t.Errorf("first connect sent Last-Event-ID %q", header.Get("Last-Event-ID"))
+	}
+}
+
+// A frame split across writes is yielded as soon as it is complete, while the
+// connection is still open.
+func TestStreamYieldsAFrameAsItArrivesEvenWhenSplitAcrossWrites(t *testing.T) {
+	received := make(chan struct{})
+	client, _ := listenerClient(t, func(w http.ResponseWriter, r *http.Request) {
+		startSSE(w)
+		frame := webhookFrame("1", "evt_1")
+		writeSSE(w, frame[:20])
+		time.Sleep(20 * time.Millisecond)
+		writeSSE(w, frame[20:])
+		select {
+		case <-received:
+		case <-time.After(3 * time.Second):
+			return // the frame was not yielded while the connection was open
+		}
+		writeSSE(w, closedFrame)
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var events []manza.ListenerEvent
+	for event, err := range client.WebhookListeners.Stream(ctx, streamListener(), manza.WebhookListenerStreamOptions{}) {
+		if err != nil {
+			t.Fatalf("stream: %v", err)
+		}
+		events = append(events, event)
+		close(received)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("the stream did not end on listener_closed")
+	}
+	if len(events) != 1 || string(events[0].Body) != listenerBody {
+		t.Errorf("events = %+v", events)
 	}
 }
 
@@ -326,8 +455,9 @@ func TestStreamEndsWithAnAuthenticationErrorWithoutRetrying(t *testing.T) {
 	}
 }
 
-// An expired session answers the reconnect with 404: the caller creates a new one.
-func TestStreamEndsWithNotFoundWhenTheSessionExpired(t *testing.T) {
+// A 404 on a reconnect is not retried either (the API answers an expired or
+// closed session with a 403: TestStreamEndsWithForbiddenWithoutRetrying).
+func TestStreamEndsWithNotFoundWithoutRetrying(t *testing.T) {
 	fastBackoff(t)
 	var connections atomic.Int32
 	client, _ := listenerClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -508,20 +638,59 @@ func TestStreamResolvesAnAbsoluteStreamURLOnTheAPIHost(t *testing.T) {
 	}
 }
 
-// The API key is sent only to the configured API host.
-func TestStreamRefusesAStreamURLOnAnotherHost(t *testing.T) {
-	var connections atomic.Int32
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { connections.Add(1) }))
+// An absolute stream_url on another host: the key goes only to the API host.
+// Only the stream_url's path and query are kept, on the client's base URL
+// (staging answers stream_url on a legacy host, the same app).
+func TestStreamSendsTheKeyOnlyToTheAPIHost(t *testing.T) {
+	var foreign atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { foreign.Add(1) }))
 	t.Cleanup(other.Close)
-	client, server := listenerClient(t, func(w http.ResponseWriter, r *http.Request) { connections.Add(1) })
+	var mu sync.Mutex
+	var targets, auths []string
+	client, _ := listenerClient(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		targets, auths = append(targets, r.RequestURI), append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		startSSE(w)
+		writeSSE(w, closedFrame)
+	})
 
+	otherHost := strings.TrimPrefix(other.URL, "http://")
+	const path = "/api/webhook_listeners/stream/signed-token?x=1"
 	offHost := []string{
-		other.URL + "/api/webhook_listeners/stream",                                                // another port
-		strings.Replace(server.URL, "127.0.0.1", "localhost", 1) + "/api/webhook_listeners/stream", // another host
-		strings.Replace(server.URL, "http://", "https://", 1) + "/api/webhook_listeners/stream",    // another scheme
-		"", "://bad",
+		other.URL + path, // another port
+		strings.Replace(other.URL, "127.0.0.1", "localhost", 1) + path, // another host
+		"https://" + otherHost + path,                                  // another scheme
+		"http://user:pass@" + otherHost + path,                         // userinfo
+		"//" + otherHost + path,                                        // scheme-relative
+		"https://staging.zazu.ma" + path + "#fragment",                 // staging's legacy host
 	}
 	for _, streamURL := range offHost {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		result := collect(ctx, client, manza.WebhookListener{StreamURL: streamURL}, manza.WebhookListenerStreamOptions{})
+		cancel()
+		if len(result.errs) != 0 {
+			t.Errorf("stream_url %q: errors = %v", streamURL, result.errs)
+		}
+	}
+	if foreign.Load() != 0 {
+		t.Errorf("the foreign host got %d requests, want 0", foreign.Load())
+	}
+	if len(targets) != len(offHost) {
+		t.Fatalf("the API host got %d requests, want %d", len(targets), len(offHost))
+	}
+	for i := range targets {
+		if targets[i] != path || auths[i] != "Bearer test" {
+			t.Errorf("stream_url %q: API host got %s (Authorization %q), want %s", offHost[i], targets[i], auths[i], path)
+		}
+	}
+}
+
+func TestStreamRefusesAStreamURLWithoutAPath(t *testing.T) {
+	var connections atomic.Int32
+	client, _ := listenerClient(t, func(w http.ResponseWriter, r *http.Request) { connections.Add(1) })
+
+	for _, streamURL := range []string{"", "://bad", "?token=only-a-query", "https://other.example", "https://other.example/", "mailto:someone"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		result := collect(ctx, client, manza.WebhookListener{StreamURL: streamURL}, manza.WebhookListenerStreamOptions{})
 		cancel()

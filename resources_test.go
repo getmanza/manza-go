@@ -123,8 +123,8 @@ func TestInvoicesCreate(t *testing.T) {
 		"customer_id":           fixtureID(t, "MANZA_FIXTURE_CUSTOMER_ID"),
 		"account_id":            fixtureID(t, "MANZA_FIXTURE_ACCOUNT_ID"),
 		"currency_code":         "MAD",
-		"issue_date":            "2026-11-14",
-		"due_date":              "2026-12-14",
+		"issue_date":            "2026-12-01",
+		"due_date":              "2026-12-31",
 		"generate_payment_link": true,
 		"items":                 invoiceItems(),
 	})
@@ -200,6 +200,30 @@ func TestInvoicesCreateInvalidGeneratePaymentLink(t *testing.T) {
 	}
 	if !strings.Contains(apiErr.Message, "generate_payment_link") {
 		t.Fatalf("expected the message to name generate_payment_link, got %q", apiErr.Message)
+	}
+}
+
+// A reference holds at most 64 characters; a longer one is refused and
+// nothing is created.
+func TestInvoicesCreateLongReference(t *testing.T) {
+	server := startReplayServer(t, "invoices/create_long_reference")
+	client := replayClient(t, server)
+
+	_, err := client.Invoices.Create(context.Background(), manza.Attributes{
+		"customer_id":   fixtureID(t, "MANZA_FIXTURE_CUSTOMER_ID"),
+		"account_id":    fixtureID(t, "MANZA_FIXTURE_ACCOUNT_ID"),
+		"currency_code": "MAD",
+		"issue_date":    "2026-12-01",
+		"due_date":      "2026-12-31",
+		"reference":     strings.Repeat("R", 65),
+		"items":         invoiceItems(),
+	})
+	var apiErr *manza.Error
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected *manza.Error, got %T (%v)", err, err)
+	}
+	if apiErr.Kind != manza.KindValidation || apiErr.Status != 422 || apiErr.Param != "reference" {
+		t.Fatalf("expected validation/422 with param reference, got %s/%d/%q", apiErr.Kind, apiErr.Status, apiErr.Param)
 	}
 }
 
@@ -286,6 +310,11 @@ func TestCheckoutSessions(t *testing.T) {
 	if session.BillingAddress == nil || len(session.BillingAddress) != 0 {
 		t.Fatalf("expected empty billing_address, got %#v", session.BillingAddress)
 	}
+	// The fixture session is never paid: its transaction, and so
+	// transaction.reversals, is null.
+	if reversed, ok := resp.Body["reversed_amount"].(string); !ok || session.ReversedAmount != reversed {
+		t.Fatalf("expected reversed_amount a string decoded onto ReversedAmount, got %#v / %q", resp.Body["reversed_amount"], session.ReversedAmount)
+	}
 }
 
 func TestCheckoutSessionsCreate(t *testing.T) {
@@ -325,6 +354,35 @@ func TestWebhookEndpoints(t *testing.T) {
 	}
 	if _, err := client.WebhookEndpoints.Get(ctx, fixtureID(t, "MANZA_FIXTURE_WEBHOOK_ID")); err != nil {
 		t.Fatalf("webhook endpoints get: %v", err)
+	}
+}
+
+// The seeded endpoint has no failed delivery yet (one fails only after ~28h
+// of retries), so the cassette records the answer's shape with count 0.
+func TestWebhookEndpointsRetryFailedReplay(t *testing.T) {
+	server := startReplayServer(t, "webhook_endpoints/retry_failed")
+	client := replayClient(t, server)
+
+	resp, err := client.WebhookEndpoints.RetryFailed(context.Background(), fixtureID(t, "MANZA_FIXTURE_WEBHOOK_ID"))
+	if err != nil {
+		t.Fatalf("webhook endpoints retry_failed: %v", err)
+	}
+	if resp.Status != 202 || !reflect.DeepEqual(resp.Body, map[string]any{"status": "queued", "count": float64(0)}) {
+		t.Fatalf("expected 202 queued with count 0, got %d %v", resp.Status, resp.Body)
+	}
+}
+
+func TestWebhookEndpointsRetryFailedDisabled(t *testing.T) {
+	server := startReplayServer(t, "webhook_endpoints/retry_failed_disabled")
+	client := replayClient(t, server)
+
+	_, err := client.WebhookEndpoints.RetryFailed(context.Background(), fixtureID(t, "MANZA_FIXTURE_DISABLED_WEBHOOK_ID"))
+	var apiErr *manza.Error
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected *manza.Error, got %T (%v)", err, err)
+	}
+	if apiErr.Kind != manza.KindValidation || apiErr.Status != 422 || apiErr.Type != "state_error" {
+		t.Fatalf("expected validation/422/state_error, got %s/%d/%s", apiErr.Kind, apiErr.Status, apiErr.Type)
 	}
 }
 

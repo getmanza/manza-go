@@ -25,8 +25,13 @@ var (
 // event stream: a copy of every subscribed webhook (and, with Authorizer,
 // every transfer-authorization challenge) delivered to a local tool such as
 // `manza listen`. The server sends bodies unsigned; sign each one at forward
-// time with the session's SigningSecret (WebhookHeaders).
+// time with the session's SigningSecret (WebhookHeaders). Every call needs
+// the ScopeWebhookListenersWrite scope. Beta: the API may change this
+// surface in a minor release.
 type WebhookListenersService struct{ client *Client }
+
+// ScopeWebhookListenersWrite is the API key scope every listen call needs.
+const ScopeWebhookListenersWrite = "webhook_listeners:write"
 
 // WebhookListenerParams is the body of POST /api/webhook_listeners. No
 // Events means every subscribable event. Authorizer also mirrors each
@@ -75,16 +80,19 @@ type WebhookListenerStreamOptions struct {
 // listener_closed frame, when ctx is done (without an error), or with one
 // yielded error:
 //   - *Error for a 3xx (redirects are not followed) or a 4xx other than
-//     429; an expired session answers the
-//     reconnect with KindNotFound, so create a new one;
+//     429; the API refuses every connect with a 403 (KindForbidden), a
+//     reconnect to an expired or closed session included, so create a new
+//     one;
 //   - the first connect failing in any way, before any stream opened;
 //   - a 2xx that is not text/event-stream;
-//   - *ArgumentError when listener.StreamURL is not on the client's API host
-//     (the API key is never sent elsewhere);
+//   - *ArgumentError when listener.StreamURL is empty or has no path;
 //   - a webhook frame whose data is not JSON carrying id, event_type,
 //     event_id and body.
 //
-// A 429, a 5xx or a transport error after the stream first opened is retried.
+// The stream is always read on the client's base URL: only StreamURL's path
+// and query are kept, so the API key never leaves the API host (staging
+// answers StreamURL on a legacy host, the same app). A 429, a 5xx or a
+// transport error after the stream first opened is retried.
 func (s *WebhookListenersService) Stream(ctx context.Context, listener WebhookListener, opts WebhookListenerStreamOptions) iter.Seq2[ListenerEvent, error] {
 	return func(yield func(ListenerEvent, error) bool) {
 		target, err := s.client.streamTarget(listener.StreamURL)
@@ -146,8 +154,9 @@ func readStream(resp *http.Response, lastID *string, yield func(ListenerEvent, e
 	return readListenerFrames(bufio.NewReader(resp.Body), lastID, yield)
 }
 
-// streamTarget resolves a listener's stream_url, relative or absolute,
-// against the base URL, refusing any other scheme or host.
+// streamTarget is the stream_url's escaped path and query on the base URL.
+// An absolute stream_url's own scheme, userinfo, host, port and fragment are
+// dropped, so the API key is never sent off the API host.
 func (c *Client) streamTarget(streamURL string) (string, error) {
 	if streamURL == "" {
 		return "", &ArgumentError{Message: "webhook listener has no stream_url"}
@@ -156,27 +165,15 @@ func (c *Client) streamTarget(streamURL string) (string, error) {
 	if err != nil {
 		return "", &ArgumentError{Message: "webhook listener stream_url is not a URL"}
 	}
-	if !ref.IsAbs() && ref.Host == "" {
-		return c.baseURL + "/" + strings.TrimLeft(streamURL, "/"), nil
+	path := strings.TrimLeft(ref.EscapedPath(), "/")
+	if path == "" {
+		return "", &ArgumentError{Message: "webhook listener stream_url has no path"}
 	}
-	base, err := url.Parse(c.baseURL)
-	if err != nil {
-		return "", &ArgumentError{Message: "base URL is not a URL: " + err.Error()}
+	target := c.baseURL + "/" + path
+	if ref.RawQuery != "" {
+		target += "?" + ref.RawQuery
 	}
-	if !strings.EqualFold(ref.Scheme, base.Scheme) || origin(ref) != origin(base) {
-		// The query carries the signed stream token: leave it out.
-		return "", &ArgumentError{Message: fmt.Sprintf("webhook listener stream_url %s://%s%s is not on the API host %s", ref.Scheme, ref.Host, ref.Path, base.Host)}
-	}
-	return streamURL, nil
-}
-
-// origin is u's lowercased host and port, the scheme's default port filled in.
-func origin(u *url.URL) string {
-	port := u.Port()
-	if port == "" {
-		port = map[string]string{"http": "80", "https": "443"}[strings.ToLower(u.Scheme)]
-	}
-	return strings.ToLower(u.Hostname()) + ":" + port
+	return target, nil
 }
 
 func retryableStreamError(err error) bool {

@@ -143,8 +143,98 @@ type CheckoutSession struct {
 	CompletedAt           *string        `json:"completed_at"`
 	SettledAt             *string        `json:"settled_at"`
 	CreatedAt             string         `json:"created_at"`
-	Transaction           map[string]any `json:"transaction"`
+	// ReversedAmount is a decimal string: what completed refunds and lost
+	// chargebacks took back ("0.0" when none).
+	ReversedAmount string `json:"reversed_amount"`
+	// Transaction is the paying card payment, nil until the session is paid.
+	// CheckoutSession.CheckoutTransaction decodes it onto CheckoutTransaction.
+	Transaction map[string]any `json:"transaction"`
 }
+
+// CheckoutTransaction decodes s.Transaction, the paying card payment and its
+// Reversals. It returns nil, nil while the session is unpaid.
+func (s CheckoutSession) CheckoutTransaction() (*CheckoutTransaction, error) {
+	if s.Transaction == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(s.Transaction)
+	if err != nil {
+		return nil, err
+	}
+	var transaction CheckoutTransaction
+	if err := json.Unmarshal(raw, &transaction); err != nil {
+		return nil, err
+	}
+	return &transaction, nil
+}
+
+// CheckoutTransaction is the card payment that paid a checkout session (its
+// `transaction`). Amounts are decimal strings.
+type CheckoutTransaction struct {
+	ID                   string  `json:"id"`
+	Status               string  `json:"status"`
+	CurrencyCode         string  `json:"currency_code"`
+	PaymentReference     *string `json:"payment_reference"`
+	CardBrand            *string `json:"card_brand"`
+	CardLastFour         *string `json:"card_last_four"`
+	Amount               string  `json:"amount"`
+	FeeAmount            string  `json:"fee_amount"`
+	NetAmount            string  `json:"net_amount"`
+	ProviderReference    *string `json:"provider_reference"`
+	AccountTransactionID *string `json:"account_transaction_id"`
+	ProcessedAt          *string `json:"processed_at"`
+	CreatedAt            string  `json:"created_at"`
+	// Reversals lists every refund and chargeback on the payment, oldest first.
+	Reversals []Reversal `json:"reversals"`
+}
+
+// Reversal is a refund or chargeback on a card payment: an entry of
+// CheckoutTransaction.Reversals and the `reversal` of a reversal webhook.
+// Kind, Status and Resolution are open strings: the Reversal* constants name
+// the values known today, and the API may send others.
+type Reversal struct {
+	ID           string `json:"id"`
+	Kind         string `json:"kind"`   // ReversalKindRefund, ReversalKindChargeback
+	Status       string `json:"status"` // ReversalStatusPending, ReversalStatusCompleted, ReversalStatusCancelled
+	Amount       string `json:"amount"`
+	CurrencyCode string `json:"currency_code"`
+	OccurredAt   string `json:"occurred_at"`
+	// CompletedAt is nil while the reversal is pending.
+	CompletedAt *string `json:"completed_at"`
+	// Resolution is nil until the reversal is resolved (ReversalResolutionWon).
+	Resolution *string `json:"resolution"`
+}
+
+// Known Reversal.Kind, Reversal.Status and Reversal.Resolution values.
+const (
+	ReversalKindRefund     = "refund"
+	ReversalKindChargeback = "chargeback"
+
+	ReversalStatusPending   = "pending"
+	ReversalStatusCompleted = "completed"
+	ReversalStatusCancelled = "cancelled"
+
+	// ReversalResolutionWon is a chargeback the merchant won (its status is
+	// cancelled).
+	ReversalResolutionWon = "won"
+)
+
+// Webhook event types for WebhookEndpoints.Create's `events`,
+// WebhookListenerParams.Events and a delivery's event_type. The API adds
+// events over time: treat event_type as an open string.
+//
+// The reversal events: a payment link's or checkout session's card payment
+// was refunded, charged back, or (South Africa only) disputed. `data` carries
+// `payment_link` or `checkout_session`, `card_topup_id` and `reversal` (a
+// Reversal). Each is sent only to an endpoint subscribed to it by name.
+const (
+	EventPaymentLinkRefunded          = "payment_link.refunded"
+	EventPaymentLinkChargedBack       = "payment_link.charged_back"
+	EventPaymentLinkDisputeOpened     = "payment_link.dispute_opened"
+	EventCheckoutSessionRefunded      = "checkout_session.refunded"
+	EventCheckoutSessionChargedBack   = "checkout_session.charged_back"
+	EventCheckoutSessionDisputeOpened = "checkout_session.dispute_opened"
+)
 
 // PaymentLink is a standalone payment link. Status is active, clearing
 // (StatusClearing), or a terminal state.
@@ -170,6 +260,9 @@ type PaymentLink struct {
 	SettledAt             *string        `json:"settled_at"`
 	CreatedAt             string         `json:"created_at"`
 	UpdatedAt             string         `json:"updated_at"`
+	// ReversedAmount is a decimal string: what completed refunds and lost
+	// chargebacks took back from the link's payments ("0.0" when none).
+	ReversedAmount string `json:"reversed_amount"`
 }
 
 // Customer is an individual or business the entity invoices. TaxID and
@@ -194,11 +287,12 @@ type Customer struct {
 // Invoice carries the headline fields; use Response.Body for the rest.
 // DeliveryDate is market-gated: the key is absent outside Morocco.
 type Invoice struct {
-	ID           string  `json:"id"`
-	Number       string  `json:"number"`
-	Status       string  `json:"status"` // draft, pending_approval, declined, approved, sent, paid, overdue, cancelled
-	CurrencyCode string  `json:"currency_code"`
-	IssueDate    string  `json:"issue_date"`
+	ID           string `json:"id"`
+	Number       string `json:"number"`
+	Status       string `json:"status"` // draft, pending_approval, declined, approved, sent, paid, overdue, cancelled
+	CurrencyCode string `json:"currency_code"`
+	IssueDate    string `json:"issue_date"`
+	// DueDate is empty for a credit note: the API sends null.
 	DueDate      string  `json:"due_date"`
 	DeliveryDate *string `json:"delivery_date,omitempty"`
 	Total        string  `json:"total"`

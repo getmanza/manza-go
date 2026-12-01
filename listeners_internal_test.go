@@ -2,37 +2,40 @@ package manza
 
 import (
 	"errors"
-	"strings"
 	"testing"
 )
 
-func TestStreamTargetTreatsTheDefaultPortAsTheSameHost(t *testing.T) {
-	client, err := New(WithAPIKey("test"), WithBaseURL("https://api.example"))
+// Only the stream_url's escaped path and query are kept, on the base URL: its
+// own scheme, userinfo, host, port and fragment never reach the request.
+func TestStreamTargetKeepsOnlyThePathAndQuery(t *testing.T) {
+	client, err := New(WithAPIKey("test"), WithBaseURL("https://api.example/"))
 	if err != nil {
 		t.Fatalf("build client: %v", err)
 	}
-	for _, streamURL := range []string{"https://api.example:443/s?token=t", "https://API.example/s?token=t"} {
-		if target, err := client.streamTarget(streamURL); err != nil || target != streamURL {
-			t.Errorf("%s: target %q, err %v", streamURL, target, err)
-		}
+	cases := map[string]string{
+		"/api/s/tok?token=t": "https://api.example/api/s/tok?token=t",
+		"api/s/tok":          "https://api.example/api/s/tok",
+		"https://staging.zazu.ma/api/s/a%2Fb?t=1#f": "https://api.example/api/s/a%2Fb?t=1",
+		"https://api.example:8443/s":                "https://api.example/s",
+		"http://user:pw@evil.example//s":            "https://api.example/s",
 	}
-	if _, err := client.streamTarget("https://api.example:8443/s"); err == nil {
-		t.Error("another port was accepted")
+	for streamURL, want := range cases {
+		if target, err := client.streamTarget(streamURL); err != nil || target != want {
+			t.Errorf("%s: target %q, err %v; want %q", streamURL, target, err, want)
+		}
 	}
 }
 
-// The signed token in the query never reaches an error message.
-func TestStreamTargetKeepsTheTokenOutOfTheError(t *testing.T) {
+func TestStreamTargetRefusesAURLWithoutAPath(t *testing.T) {
 	client, err := New(WithAPIKey("test"), WithBaseURL("https://api.example"))
 	if err != nil {
 		t.Fatalf("build client: %v", err)
 	}
-	_, err = client.streamTarget("https://other.example/s?token=secret-token")
-	var argErr *ArgumentError
-	if !errors.As(err, &argErr) {
-		t.Fatalf("err = %v, want *ArgumentError", err)
-	}
-	if strings.Contains(argErr.Message, "secret-token") {
-		t.Errorf("message leaks the token: %s", argErr.Message)
+	for _, streamURL := range []string{"", "://bad", "https://other.example", "https://other.example/?token=t"} {
+		_, err := client.streamTarget(streamURL)
+		var argErr *ArgumentError
+		if !errors.As(err, &argErr) {
+			t.Errorf("%q: err = %v, want *ArgumentError", streamURL, err)
+		}
 	}
 }

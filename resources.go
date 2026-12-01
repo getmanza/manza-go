@@ -207,7 +207,12 @@ func (s *InvoicesService) Get(ctx context.Context, id string) (*Response, error)
 //
 // The response carries generate_payment_link, the embedded account (see
 // Invoice and InvoiceAccount) and payment_link once one exists. A plan that
-// caps invoices returns a KindPlanLimitReached *Error.
+// caps invoices returns a KindPlanLimitReached *Error. A reference over 64
+// characters is a 422 validation *Error with Param "reference".
+//
+// A key holding `invoices:auto_approve` gets the invoice approved at once;
+// with a send_to_email it is also sent (`sent`, sent_at set), without one it
+// stays `approved` with sent_at null.
 func (s *InvoicesService) Create(ctx context.Context, attributes Attributes) (*Response, error) {
 	return s.client.post(ctx, "api/invoices", attributes)
 }
@@ -219,12 +224,17 @@ func (s *InvoicesService) Update(ctx context.Context, id string, attributes Attr
 	return s.client.patch(ctx, encodePath("api/invoices", id), attributes)
 }
 
-// Send calls POST /api/invoices/:id/send.
+// Send calls POST /api/invoices/:id/send. It emails an approved or overdue
+// invoice (an overdue one stays overdue and gets sent_at). An invoice without
+// a usable send_to_email is a 422 validation *Error with Param
+// "send_to_email" and is left as it was.
 func (s *InvoicesService) Send(ctx context.Context, id string) (*Response, error) {
 	return s.client.post(ctx, encodePath("api/invoices", id, "send"), nil)
 }
 
-// MarkAsPaid calls POST /api/invoices/:id/mark_as_paid.
+// MarkAsPaid calls POST /api/invoices/:id/mark_as_paid. It takes a sent,
+// overdue or unsent approved invoice; a credit note is a validation *Error of
+// type `state_error`.
 func (s *InvoicesService) MarkAsPaid(ctx context.Context, id string) (*Response, error) {
 	return s.client.post(ctx, encodePath("api/invoices", id, "mark_as_paid"), nil)
 }
@@ -234,7 +244,11 @@ func (s *InvoicesService) Cancel(ctx context.Context, id string) (*Response, err
 	return s.client.post(ctx, encodePath("api/invoices", id, "cancel"), nil)
 }
 
-// CreditNote calls POST /api/invoices/:id/credit_note.
+// CreditNote calls POST /api/invoices/:id/credit_note. A credit note's
+// due_date is always null (an update that sets one is a validation *Error),
+// its status is draft, pending_approval, declined, approved, sent or
+// cancelled, and cancelling one in pending_approval is a validation *Error of
+// type `state_error`.
 func (s *InvoicesService) CreditNote(ctx context.Context, id string) (*Response, error) {
 	return s.client.post(ctx, encodePath("api/invoices", id, "credit_note"), nil)
 }

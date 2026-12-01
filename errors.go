@@ -1,6 +1,7 @@
 package manza
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -8,7 +9,9 @@ import (
 
 // Error kinds, mirroring the shared Manza SDK error hierarchy. Together with
 // ConfigurationError, ConnectionError and ArgumentError they make up the
-// eleven classes every SDK exposes.
+// eleven classes every SDK exposes; the twelfth, the other SDKs'
+// EntityRestrictedError (a ForbiddenError subclass), is a KindForbidden error
+// that matches ErrEntityRestricted.
 const (
 	KindAuthentication = "authentication" // 401
 	KindForbidden      = "forbidden"      // 403
@@ -24,6 +27,15 @@ const (
 	KindServer           = "server"             // 5xx
 	KindAPI              = "api"                // any other non-2xx
 )
+
+// TypeEntityRestricted is the Error.Type of a 403 sent while staff keep the
+// entity read-only.
+const TypeEntityRestricted = "entity_restricted"
+
+// ErrEntityRestricted matches (errors.Is) a KindForbidden *Error whose Type is
+// TypeEntityRestricted: staff keep the entity read-only, so every endpoint
+// refuses until they lift it. Retrying does not help; contact Manza support.
+var ErrEntityRestricted = errors.New("manza: entity is restricted")
 
 // Error is the API error envelope, mirroring the other Manza SDKs' hierarchy:
 // { "error": { "type": ..., "message": ..., "param": ..., "payment_id": ... } }.
@@ -52,6 +64,11 @@ func (e *Error) Error() string {
 		return fmt.Sprintf("manza: %s (%d %s, param %s)", e.Message, e.Status, e.Kind, e.Param)
 	}
 	return fmt.Sprintf("manza: %s (%d %s)", e.Message, e.Status, e.Kind)
+}
+
+// Is reports whether e is the entity restriction ErrEntityRestricted names.
+func (e *Error) Is(target error) bool {
+	return target == ErrEntityRestricted && e.Kind == KindForbidden && e.Type == TypeEntityRestricted
 }
 
 // ConfigurationError is returned by New when the client can't be built.

@@ -3,6 +3,7 @@ package manza_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -123,3 +124,36 @@ func TestDefaultBaseURL(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The API's body verbatim (getmanza/app app/controllers/api/base_controller.rb),
+// sent on every endpoint while staff keep the entity read-only. It stays a
+// KindForbidden error (the other SDKs' EntityRestrictedError is a
+// ForbiddenError subclass) and also matches ErrEntityRestricted.
+func TestErrorEntityRestrictedIsAForbiddenError(t *testing.T) {
+	apiErr := errorFrom(t, 403, `{"error":{"type":"entity_restricted","message":"Entity is restricted"}}`)
+
+	if apiErr.Kind != manza.KindForbidden || apiErr.Status != 403 || apiErr.Type != manza.TypeEntityRestricted {
+		t.Fatalf("expected forbidden/403/entity_restricted, got %s/%d/%s", apiErr.Kind, apiErr.Status, apiErr.Type)
+	}
+	if apiErr.Message != "Entity is restricted" {
+		t.Fatalf("unexpected message %q", apiErr.Message)
+	}
+	if !errors.Is(apiErr, manza.ErrEntityRestricted) {
+		t.Fatal("expected errors.Is(err, ErrEntityRestricted)")
+	}
+	if !errors.Is(fmt.Errorf("wrapped: %w", apiErr), manza.ErrEntityRestricted) {
+		t.Fatal("expected a wrapped error to match ErrEntityRestricted")
+	}
+}
+
+func TestErrorOtherForbiddenIsNotEntityRestricted(t *testing.T) {
+	apiErr := errorFrom(t, 403, `{"error":{"type":"insufficient_scope","message":"Missing scope"}}`)
+
+	if apiErr.Kind != manza.KindForbidden || errors.Is(apiErr, manza.ErrEntityRestricted) {
+		t.Fatalf("expected a plain forbidden error, got %s (entity restricted: %v)", apiErr.Kind, errors.Is(apiErr, manza.ErrEntityRestricted))
+	}
+	// The type alone is not enough: only a 403 is the entity restriction.
+	if errors.Is(errorFrom(t, 422, `{"error":{"type":"entity_restricted","message":"x"}}`), manza.ErrEntityRestricted) {
+		t.Fatal("a 422 matched ErrEntityRestricted")
+	}
+}

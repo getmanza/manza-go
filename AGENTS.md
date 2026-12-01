@@ -54,10 +54,10 @@ if errors.As(err, &apiErr) && apiErr.Kind == manza.KindConflict {
 - Services on `Client`: `Accounts`, `Beneficiaries`, `CheckoutSessions`, `Customers`, `Entity`, `Invoices`, `PayeeTrustRequests`, `PaymentLinks`, `Payments`, `TransferAuthorizer`, `WebhookDeliveries`, `WebhookEndpoints`, `WebhookListeners`. `TransferDrafts` is the deprecated alias of `Payments` for all of 1.x (same `*PaymentsService`; `TransferDraftsService` is a type alias).
 - `manza.Page` (`page.go`): cursor-based, hard cap `MaxPerPage` = 100; `Next(ctx)` returns nil on the last page.
 - `*manza.Response` carries `Body` (snake_case `map[string]any`, as-is) and `Raw`. `Response.Decode` maps it onto the typed models in `types.go` (additive; `Body` is unchanged).
-- Errors: a single `*Error` with a `Kind` (`KindAuthentication`, `KindForbidden`, `KindNotFound`, `KindValidation` for 400 and any other 422, `KindPlanLimitReached` for a 422 of type `plan_limit_reached` with `LimitKind`, `LimitCurrent`, `LimitMax` (since 2.0), `KindConflict` for 409 with `PaymentID`, `KindRateLimit`, `KindServer`, `KindAPI`), plus `*ConfigurationError`, `*ConnectionError` and `*ArgumentError` (a value the SDK refuses to send, no HTTP made, e.g. a blank signature). Never match status codes.
+- Errors: a single `*Error` with a `Kind` (`KindAuthentication`, `KindForbidden`, `KindNotFound`, `KindValidation` for 400 and any other 422, `KindPlanLimitReached` for a 422 of type `plan_limit_reached` with `LimitKind`, `LimitCurrent`, `LimitMax` (since 2.0), `KindConflict` for 409 with `PaymentID`, `KindRateLimit`, `KindServer`, `KindAPI`; a 403 of type `entity_restricted` stays `KindForbidden` and matches `errors.Is(err, ErrEntityRestricted)` (since 2.1, the other SDKs' `EntityRestrictedError`)), plus `*ConfigurationError`, `*ConnectionError` and `*ArgumentError` (a value the SDK refuses to send, no HTTP made, e.g. a blank signature). Never match status codes.
 - Signer (`transfer_authorization.go`): `SignatureInput` (v2 only since 2.0: `transfer_method` is the last segment), `Sign`, `PayeeFor`.
 - Webhook verifier (`webhook.go`): `VerifyWebhook`, `ConstructWebhookEvent`, `SignWebhook`, `WebhookHeaders` (its inverse, for forwarding) and the `WebhookOption`s. Failures are `*ArgumentError` with manza-ruby's exact messages.
-- Listen sessions (`listeners.go`): `WebhookListeners.Stream` is the SDK's one streaming call (SSE, `iter.Seq2`, resume with `Last-Event-ID`). It goes through `Client.openStream`, not `Request`, and copies the HTTP client with `Timeout = 0`. Tested with `httptest` SSE servers: a stream cannot be recorded as a cassette.
+- Listen sessions (`listeners.go`): `WebhookListeners.Stream` is the SDK's one streaming call (SSE, `iter.Seq2`, resume with `Last-Event-ID`). It goes through `Client.openStream`, not `Request`, and copies the HTTP client with `Timeout = 0`. It reads only the `stream_url`'s path and query, on the client's base URL (`streamTarget`), so the key never leaves the API host (staging answers a legacy host); redirects are never followed. Tested with `httptest` SSE servers: a stream cannot be recorded as a cassette.
 - `examples/transfer_authorizer/` is its **own Go module** (`replace` onto `../..`) so it stays out of the published module zip; root `./...` does not reach it, so CI and `scripts/release-check` run its `go vet` and `go test` separately. It uses the standard library only.
 - Snake-case wire format: bodies are returned as-is. **No auto-camelCasing.**
 
@@ -78,7 +78,7 @@ if errors.As(err, &apiErr) && apiErr.Kind == manza.KindConflict {
   - The four `payments/authorize*` cassettes match method + path + query + the JSON body minus `signature` (the recorded value is a scrubbed HMAC replay cannot reproduce).
   - Every other cassette matches method + path + query + **semantic JSON body** (`jsonEqual`: parsed and compared, not byte-for-byte, because Go sorts map keys). Bodies built from structs keep the recorded key order.
   - Cassette responses carry no `Content-Length`; `net/http` computes it. Don't add it.
-  - The `fixtureIDs` table in `cassette_test.go` must stay identical to manza-ruby's `spec/support/fixture_ids.rb` (34 entries). Tests call `fixtureID(t, "MANZA_FIXTURE_X")`.
+  - The `fixtureIDs` table in `cassette_test.go` must stay identical to manza-ruby's `spec/support/fixture_ids.rb` (35 entries). Tests call `fixtureID(t, "MANZA_FIXTURE_X")`.
 - **Replay failures.** `no cassette interaction matches` means the request drifted: fix the SDK's request, never loosen the matcher, skip the test (`t.Skip`) or edit a cassette. A genuinely new request shape is re-recorded in manza-ruby first. Check a drifted `fixtureIDs` entry and two cassettes loaded in one test before anything else. A cassette-fetch failure is the pinned release or its tarball missing, or a transient 5xx (the script retries).
 - **Errors and types.** Return errors, never discard one with `_ =`; fix the producer instead of hiding a wrong shape behind a `.(string)` assertion. A public API break is made only on purpose, named in the changelog and released as a major version.
 - **Hosts.** Default `https://ma.manza.finance`, South Africa `https://za.manza.finance`, staging and cassettes `https://ma.manza.dev`. Env vars are `MANZA_API_KEY`, `MANZA_BASE_URL` and `MANZA_API_VERSION` (`env.go`). The legacy `ZAZU_*` names are read as a fallback with a one-time stderr deprecation warning per variable, for all of 1.x; there is no timeout env var in this SDK. The request header is `Manza-Version`, the User-Agent `manza-go/<Version>`.
@@ -161,7 +161,7 @@ The exact steps from `.github/workflows/ci.yml`:
 
 ```bash
 # One-time setup (Go 1.24+), and again when manza-ruby ships a new release
-scripts/fetch-cassettes.sh            # pinned manza-ruby tarball (v2.0.0) -> testdata/cassettes/
+scripts/fetch-cassettes.sh            # pinned manza-ruby tarball (v2.1.0) -> testdata/cassettes/
 scripts/fetch-cassettes.sh v0.3.0     # or a specific tag
 
 # Daily loop

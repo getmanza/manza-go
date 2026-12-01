@@ -99,7 +99,19 @@ is sent as the `Manza-Version` header on every request.
 | `TransferDrafts` | Deprecated alias of `Payments` (the same service; it calls `/api/payments`) |
 | `WebhookDeliveries` | `List(ctx, endpointID, params)` (`Status` filter: `failed`, `pending`, `succeeded`), `Get` (adds `payload`, `response_body`), `Retry` |
 | `WebhookEndpoints` | `List`, `Get`, `Create`, `Update`, `Delete`, `Test`, `RegenerateSecret`, `Enable`, `Disable`, `RetryFailed` |
-| `WebhookListeners` | `Create`, `Delete`, `Stream` (see [Listening for webhooks locally](#listening-for-webhooks-locally)) |
+| `WebhookListeners` | `Create`, `Delete`, `Stream` (beta; needs the `manza.ScopeWebhookListenersWrite` scope; see [Listening for webhooks locally](#listening-for-webhooks-locally)) |
+
+Payment links and checkout sessions carry `ReversedAmount` (a decimal string:
+what refunds and chargebacks took back). `CheckoutSession.CheckoutTransaction()`
+decodes a paid session's `transaction` onto `CheckoutTransaction`, whose
+`Reversals` list each refund or chargeback (`Reversal`; `Kind`, `Status` and
+`Resolution` are open strings with `manza.ReversalKind*`,
+`ReversalStatus*` and `ReversalResolutionWon` for the known values). The
+reversal webhooks are `manza.EventPaymentLinkRefunded`,
+`manza.EventPaymentLinkChargedBack`, `manza.EventPaymentLinkDisputeOpened`,
+`manza.EventCheckoutSessionRefunded`, `manza.EventCheckoutSessionChargedBack`
+and `manza.EventCheckoutSessionDisputeOpened` (dispute opened in South Africa
+only; each sent only to an endpoint subscribed to it by name).
 
 ## Listening for webhooks locally
 
@@ -125,7 +137,7 @@ defer client.WebhookListeners.Delete(context.Background(), listener.ID)
 
 for event, err := range client.WebhookListeners.Stream(ctx, listener, manza.WebhookListenerStreamOptions{}) {
     if err != nil {
-        return err // the stream has ended; a not-found *manza.Error means the session expired
+        return err // the stream has ended; a forbidden *manza.Error on a reconnect means the session expired or was closed
     }
     header := manza.WebhookHeaders(listener.SigningSecret, event.EventType, event.EventID, event.ID, event.Body, time.Now())
     // POST event.Body (the exact bytes, never re-serialized) with header to your local server
@@ -138,8 +150,12 @@ server still keeps (about five minutes) is lost or repeated; a longer outage
 ends with an expired session. It ends on the server's `listener_closed`, when
 `ctx` is done, or with one error: a redirect (never followed), a 4xx other
 than 429, a first connect that fails, a 2xx that is not `text/event-stream`,
-a webhook frame missing its fields, or a `stream_url` that is not
-on the client's API host (the API key is never sent elsewhere). It ignores the HTTP client's `Timeout`; `ctx` bounds the stream.
+a webhook frame missing its fields (or with an empty body), or a `stream_url`
+without a path or with a query that is not URL-encoded. The
+stream is always read on the client's base URL: only the `stream_url`'s path
+and query are kept, so the API key never leaves the API host. It ignores the
+HTTP client's `Timeout`; `ctx` bounds the stream. Listen sessions are beta:
+the API may change them in a minor release.
 
 ## Machine-authorized transfers
 
@@ -291,7 +307,10 @@ Non-2xx responses come back as `*manza.Error` with `Status`, `Kind`
 `RequestID`. A conflict also carries `PaymentID`; a plan limit carries
 `LimitKind` (what is capped, e.g. `invoices`), `LimitCurrent` and `LimitMax`,
 and retrying it before the plan changes or its period rolls over does not
-help. Discriminate on `Kind`, not on status codes:
+help. A 403 whose `Type` is `entity_restricted` (staff keep the entity
+read-only; every endpoint refuses until they lift it) stays `KindForbidden`
+and also matches `errors.Is(err, manza.ErrEntityRestricted)`. Discriminate on
+`Kind`, not on status codes:
 
 ```go
 var apiErr *manza.Error

@@ -68,7 +68,7 @@ func (e *Error) Error() string {
 
 // Is reports whether e is the entity restriction ErrEntityRestricted names.
 func (e *Error) Is(target error) bool {
-	return target == ErrEntityRestricted && e.Status == http.StatusForbidden && e.Type == TypeEntityRestricted
+	return target == ErrEntityRestricted && e.Kind == KindForbidden && e.Type == TypeEntityRestricted
 }
 
 // ConfigurationError is returned by New when the client can't be built.

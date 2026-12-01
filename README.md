@@ -107,9 +107,11 @@ decodes a paid session's `transaction` onto `CheckoutTransaction`, whose
 `Reversals` list each refund or chargeback (`Reversal`; `Kind`, `Status` and
 `Resolution` are open strings with `manza.ReversalKind*`,
 `ReversalStatus*` and `ReversalResolutionWon` for the known values). The
-reversal webhooks are `manza.EventPaymentLinkRefunded`, `…ChargedBack`,
-`…DisputeOpened` and the same three `EventCheckoutSession*` (dispute opened
-in South Africa only; each sent only to an endpoint subscribed to it by name).
+reversal webhooks are `manza.EventPaymentLinkRefunded`,
+`manza.EventPaymentLinkChargedBack`, `manza.EventPaymentLinkDisputeOpened`,
+`manza.EventCheckoutSessionRefunded`, `manza.EventCheckoutSessionChargedBack`
+and `manza.EventCheckoutSessionDisputeOpened` (dispute opened in South Africa
+only; each sent only to an endpoint subscribed to it by name).
 
 ## Listening for webhooks locally
 

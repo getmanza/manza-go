@@ -18,6 +18,7 @@ func TestStreamTargetKeepsOnlyThePathAndQuery(t *testing.T) {
 		"https://staging.zazu.ma/api/s/a%2Fb?t=1#f": "https://api.example/api/s/a%2Fb?t=1",
 		"https://api.example:8443/s":                "https://api.example/s",
 		"http://user:pw@evil.example//s":            "https://api.example/s",
+		"/s?token=a%2Bb&x=%7e":                      "https://api.example/s?token=a%2Bb&x=%7e",
 	}
 	for streamURL, want := range cases {
 		if target, err := client.streamTarget(streamURL); err != nil || target != want {
@@ -31,7 +32,7 @@ func TestStreamTargetRefusesAURLWithoutAPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build client: %v", err)
 	}
-	for _, streamURL := range []string{"", "://bad", "https://other.example", "https://other.example/?token=t", "/s?a b", "/s?a\nb", "/s?a|b"} {
+	for _, streamURL := range []string{"", "://bad", "https://other.example", "https://other.example/?token=t", "/s?a b", "/s?a\nb", "/s?a|b", "/s?token=%ZZ", "/s?token=%4"} {
 		_, err := client.streamTarget(streamURL)
 		var argErr *ArgumentError
 		if !errors.As(err, &argErr) {

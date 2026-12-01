@@ -676,6 +676,8 @@ func TestStreamSendsTheKeyOnlyToTheAPIHost(t *testing.T) {
 	if foreign.Load() != 0 {
 		t.Errorf("the foreign host got %d requests, want 0", foreign.Load())
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if len(targets) != len(offHost) {
 		t.Fatalf("the API host got %d requests, want %d", len(targets), len(offHost))
 	}

@@ -181,15 +181,27 @@ func (c *Client) streamTarget(streamURL string) (string, error) {
 }
 
 // validRawQuery reports whether q holds only characters a URL query may
-// carry unencoded: url.Parse keeps a space or a "<" as given, which would
-// put a malformed request line on the wire.
+// carry unencoded, and well-formed percent escapes: url.Parse keeps a space,
+// a "<" or a "%ZZ" as given, which would put a malformed request on the wire.
 func validRawQuery(q string) bool {
 	for i := 0; i < len(q); i++ {
-		if c := q[i]; c <= ' ' || c >= 0x7f || strings.IndexByte("\"<>\\^`{|}", c) >= 0 {
+		c := q[i]
+		if c == '%' {
+			if i+2 >= len(q) || !isHex(q[i+1]) || !isHex(q[i+2]) {
+				return false
+			}
+			i += 2
+			continue
+		}
+		if c <= ' ' || c >= 0x7f || strings.IndexByte("\"<>\\^`{|}", c) >= 0 {
 			return false
 		}
 	}
 	return true
+}
+
+func isHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }
 
 func retryableStreamError(err error) bool {

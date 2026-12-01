@@ -148,7 +148,8 @@ server still keeps (about five minutes) is lost or repeated; a longer outage
 ends with an expired session. It ends on the server's `listener_closed`, when
 `ctx` is done, or with one error: a redirect (never followed), a 4xx other
 than 429, a first connect that fails, a 2xx that is not `text/event-stream`,
-a webhook frame missing its fields, or a `stream_url` without a path. The
+a webhook frame missing its fields (or with an empty body), or a `stream_url`
+without a path or with a query that is not URL-encoded. The
 stream is always read on the client's base URL: only the `stream_url`'s path
 and query are kept, so the API key never leaves the API host. It ignores the
 HTTP client's `Timeout`; `ctx` bounds the stream. Listen sessions are beta:

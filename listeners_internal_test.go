@@ -31,7 +31,7 @@ func TestStreamTargetRefusesAURLWithoutAPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build client: %v", err)
 	}
-	for _, streamURL := range []string{"", "://bad", "https://other.example", "https://other.example/?token=t"} {
+	for _, streamURL := range []string{"", "://bad", "https://other.example", "https://other.example/?token=t", "/s?a b", "/s?a\nb", "/s?a|b"} {
 		_, err := client.streamTarget(streamURL)
 		var argErr *ArgumentError
 		if !errors.As(err, &argErr) {

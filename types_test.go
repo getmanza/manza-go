@@ -136,8 +136,7 @@ func TestCheckoutTransactionDecodesItsReversals(t *testing.T) {
 }
 
 // CheckoutSession.Transaction stays a map (retyping it would break callers):
-// Response.Decode onto CheckoutTransaction, or json.Unmarshal the field, gives
-// the typed reversals.
+// CheckoutSession.CheckoutTransaction gives the typed reversals.
 func TestCheckoutSessionTransactionDecodesOntoCheckoutTransaction(t *testing.T) {
 	var session manza.CheckoutSession
 	if err := json.Unmarshal([]byte(`{"id":"cs_1","reversed_amount":"40.0","transaction":`+checkoutTransactionJSON+`}`), &session); err != nil {

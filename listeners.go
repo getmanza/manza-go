@@ -85,9 +85,10 @@ type WebhookListenerStreamOptions struct {
 //     one;
 //   - the first connect failing in any way, before any stream opened;
 //   - a 2xx that is not text/event-stream;
-//   - *ArgumentError when listener.StreamURL is empty or has no path;
-//   - a webhook frame whose data is not JSON carrying id, event_type,
-//     event_id and body.
+//   - *ArgumentError when listener.StreamURL is empty, has no path or has a
+//     query that is not URL-encoded;
+//   - a webhook frame whose data is not JSON carrying a non-empty id,
+//     event_type, event_id and body.
 //
 // The stream is always read on the client's base URL: only StreamURL's path
 // and query are kept, so the API key never leaves the API host (staging
@@ -169,11 +170,26 @@ func (c *Client) streamTarget(streamURL string) (string, error) {
 	if path == "" {
 		return "", &ArgumentError{Message: "webhook listener stream_url has no path"}
 	}
+	if !validRawQuery(ref.RawQuery) {
+		return "", &ArgumentError{Message: "webhook listener stream_url has a query that is not URL-encoded"}
+	}
 	target := c.baseURL + "/" + path
 	if ref.RawQuery != "" {
 		target += "?" + ref.RawQuery
 	}
 	return target, nil
+}
+
+// validRawQuery reports whether q holds only characters a URL query may
+// carry unencoded: url.Parse keeps a space or a "<" as given, which would
+// put a malformed request line on the wire.
+func validRawQuery(q string) bool {
+	for i := 0; i < len(q); i++ {
+		if c := q[i]; c <= ' ' || c >= 0x7f || strings.IndexByte("\"<>\\^`{|}", c) >= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func retryableStreamError(err error) bool {
@@ -263,7 +279,7 @@ func parseWebhookFrame(data []string) (listenerFrame, error) {
 	if err := json.Unmarshal([]byte(strings.Join(data, "\n")), &frame); err != nil {
 		return frame, err
 	}
-	if frame.ID == "" || frame.EventType == "" || frame.EventID == "" || frame.Body == nil {
+	if frame.ID == "" || frame.EventType == "" || frame.EventID == "" || frame.Body == nil || *frame.Body == "" {
 		return frame, errors.New("missing id, event_type, event_id or body")
 	}
 	return frame, nil

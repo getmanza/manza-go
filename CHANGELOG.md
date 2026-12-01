@@ -26,7 +26,8 @@ migrations). Additive: no exported signature changed. Cassettes are pinned to
 
 ### Changed
 
-- `WebhookListeners.Stream` reads the stream on the client's base URL, keeping only the `stream_url`'s escaped path and query (mirroring manza-ruby 2.1.0). It used to return an `*ArgumentError` for a `stream_url` on another host, which refused staging: the API answers `stream_url` on a legacy host (`staging.zazu.ma`) to a client on `ma.manza.dev`. The API key still never leaves the configured API host, whatever host, port, scheme or userinfo the `stream_url` names, and a redirect is still never followed. A `stream_url` that is empty, not a URL or has no path is an `*ArgumentError`
+- `WebhookListeners.Stream` reads the stream on the client's base URL, keeping only the `stream_url`'s escaped path and query (mirroring manza-ruby 2.1.0). It used to return an `*ArgumentError` for a `stream_url` on another host, which refused staging: the API answers `stream_url` on a legacy host (`staging.zazu.ma`) to a client on `ma.manza.dev`. The API key still never leaves the configured API host, whatever host, port, scheme or userinfo the `stream_url` names, and a redirect is still never followed. A `stream_url` that is empty, not a URL, has no path or has a query that is not URL-encoded (a raw space or `<` would put a malformed request line on the wire) is an `*ArgumentError`
+- `Stream` ends with an error on a webhook frame whose `body` is empty, as manza-ruby does (it was forwarded as an empty POST); a frame missing `body` already did
 - `Stream` docs: the API refuses every connect with a 403 (`KindForbidden`), a reconnect to an expired or closed session included (the 2.0.1 notes said `KindNotFound`); the SDK's handling is unchanged (no 4xx other than 429 is retried)
 
 ### Server behaviour

@@ -690,7 +690,7 @@ func TestStreamRefusesAStreamURLWithoutAPath(t *testing.T) {
 	var connections atomic.Int32
 	client, _ := listenerClient(t, func(w http.ResponseWriter, r *http.Request) { connections.Add(1) })
 
-	for _, streamURL := range []string{"", "://bad", "?token=only-a-query", "https://other.example", "https://other.example/", "mailto:someone"} {
+	for _, streamURL := range []string{"", "://bad", "?token=only-a-query", "/api/s/tok?a b", "/api/s/tok?a<b", "https://other.example", "https://other.example/", "mailto:someone"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		result := collect(ctx, client, manza.WebhookListener{StreamURL: streamURL}, manza.WebhookListenerStreamOptions{})
 		cancel()
@@ -874,6 +874,7 @@ func TestStreamEndsOnAWebhookFrameWithoutItsFields(t *testing.T) {
 		`{"event_type":"transfer.executed","event_id":"evt_1","body":"{}"}`,
 		`{"id":"del_1","event_id":"evt_1","body":"{}"}`,
 		`{"id":"del_1","event_type":"transfer.executed","body":"{}"}`,
+		`{"id":"del_1","event_type":"transfer.executed","event_id":"evt_1","body":""}`, // an empty POST
 	} {
 		client, _ := listenerClient(t, func(w http.ResponseWriter, r *http.Request) {
 			startSSE(w)
